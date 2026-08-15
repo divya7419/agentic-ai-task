@@ -1,8 +1,13 @@
-import ast
 import sys
 
-from agent.agent_executor import build_agent_executor
+from agent.agent_executor import run_agent
 from agent.logging_setup import get_logger
+
+# Windows consoles often default to a legacy codepage (e.g. cp1252) that can't encode
+# emoji/unicode the LLM may include in its summary (e.g. "✅"). Force UTF-8 on stdout/stderr.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 log = get_logger("main")
 
@@ -15,25 +20,19 @@ STEP_NAMES = {
 }
 
 
-def _parse_tool_output(output):
-    if isinstance(output, dict):
-        return output
-    try:
-        parsed = ast.literal_eval(output)
-        return parsed if isinstance(parsed, dict) else {}
-    except (ValueError, SyntaxError):
-        return {}
-
-
 def print_step_report(intermediate_steps):
     print("\n=== Step Report ===")
-    for action, output in intermediate_steps:
-        name = STEP_NAMES.get(action.tool, action.tool)
-        result = _parse_tool_output(output)
-        status = result.get("status", "unknown")
+    if not intermediate_steps:
+        print("[WARN] The model didn't call any tools this run — nothing was actually done.")
+        print("       Ignore any success claims above; re-run the instruction.")
+        print("====================\n")
+        return
+    for name, _args, result in intermediate_steps:
+        label = STEP_NAMES.get(name, name)
+        status = result.get("status", "unknown") if isinstance(result, dict) else "unknown"
         symbol = "PASS" if status == "success" else "FAIL"
-        detail = result.get("detail", "")
-        print(f"[{symbol}] {name}: {result}" if not detail else f"[{symbol}] {name}: {detail}")
+        detail = result.get("detail", "") if isinstance(result, dict) else ""
+        print(f"[{symbol}] {label}: {result}" if not detail else f"[{symbol}] {label}: {detail}")
     print("====================\n")
 
 
@@ -41,15 +40,12 @@ def main():
     prompt = " ".join(sys.argv[1:]).strip() or DEFAULT_PROMPT
     print(f"Instruction: {prompt}\n")
 
-    executor = build_agent_executor()
-    executor.return_intermediate_steps = True
-
-    result = executor.invoke({"input": prompt})
+    result = run_agent(prompt)
 
     print("\n=== Agent Summary ===")
-    print(result.get("output", "(no output)"))
+    print(result.output)
 
-    print_step_report(result.get("intermediate_steps", []))
+    print_step_report(result.intermediate_steps)
 
 
 if __name__ == "__main__":
